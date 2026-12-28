@@ -17,6 +17,7 @@ class Settings:
     instruments: dict[str, Instrument] = field(default_factory=lambda: {
         "NIFTY": Instrument("NIFTY", "NSE:NIFTY 50", 256265),
         "BANKNIFTY": Instrument("BANKNIFTY", "NSE:NIFTY BANK", 260105),
+        "NIFTYBEES": Instrument("NIFTYBEES", "NSE:NIFTYBEES", 2707457),
     })
     option_strikes_each_side: int = 5
     cli_timeout_seconds: int = 20
@@ -34,7 +35,7 @@ class Settings:
     max_strategy_loss: float = 2500.0
     max_open_positions: int = 5
     max_orders_per_day: int = 30
-    max_position_quantity: int = 50
+    max_position_quantity: int = 1000
     max_tick_age_seconds: int = 15
 
     @property

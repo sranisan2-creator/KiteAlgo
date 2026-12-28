@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from backtesting.engine import BacktestEngine
@@ -44,6 +45,41 @@ class KiteCLITests(unittest.TestCase):
         result = KiteCLI(executable="kite.exe").quote(["NFO:OPT"])
         self.assertEqual(result["NFO:OPT"]["last_price"], 10)
         self.assertEqual(run.call_args.args[0], ["kite.exe", "market", "quote", "NFO:OPT", "--json"])
+
+    @patch("broker.kite_cli.subprocess.run")
+    def test_stream_json_parser_ignores_cli_chatter_and_ansi(self, run):
+        run.return_value = __import__("subprocess").CompletedProcess(
+            ["kite"], 0, "\x1b[32mstream connected\x1b[0m\r\n{\"ticks\":[{\"last_price\":101}]}\r\n", ""
+        )
+        rows = KiteCLI(executable="kite.exe").stream_window(["NSE:INFY"])
+        self.assertEqual(rows, [{"last_price": 101}])
+
+    @patch("broker.kite_cli.subprocess.Popen")
+    def test_cancellable_stream_drains_pipes_while_process_runs(self, popen):
+        class StreamingProcess:
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def communicate(self, timeout=None):
+                if timeout is not None:
+                    self.returncode = 0
+                    return '{"ticks":[{"last_price":101}]}', ""
+                return '{"ticks":[{"last_price":101}]}', ""
+
+        popen.return_value = StreamingProcess()
+        rows = KiteCLI(executable="kite.exe", timeout=1).stream_window(
+            ["NSE:INFY"], stop_event=Event()
+        )
+        self.assertEqual(rows, [{"last_price": 101}])
+
+    @patch("broker.kite_cli.subprocess.run")
+    def test_json_parser_accepts_utf8_bom(self, run):
+        run.return_value = __import__("subprocess").CompletedProcess(
+            ["kite"], 0, "\ufeff{\"NSE:INFY\":{\"last_price\":10}}", ""
+        )
+        self.assertEqual(KiteCLI(executable="kite.exe").ltp(["NSE:INFY"])["NSE:INFY"]["last_price"], 10)
 
 
 class MarketDataTests(unittest.TestCase):

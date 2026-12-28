@@ -2,12 +2,38 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
 from threading import Event
 from datetime import datetime
 from typing import Any
+
+
+_ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+
+
+def _decode_json_output(stdout: str) -> Any:
+    """Decode one JSON payload, tolerating BOM, ANSI color, and CLI chatter around it."""
+    text = _ANSI_ESCAPE.sub("", stdout).lstrip("\ufeff")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        decoder = json.JSONDecoder()
+        candidates = []
+        for index, character in enumerate(text):
+            if character not in "[{":
+                continue
+            try:
+                payload, end = decoder.raw_decode(text, index)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, (dict, list)):
+                candidates.append((end - index, payload))
+        if candidates:
+            return max(candidates, key=lambda item: item[0])[1]
+        raise KiteCLIError("Kite CLI returned invalid JSON. Check the CLI output and connection.")
 
 
 class KiteCLIError(RuntimeError):
@@ -36,19 +62,25 @@ class KiteCLI:
                 process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                            text=True, encoding="utf-8", errors="replace", shell=False)
                 started = time.monotonic()
-                while process.poll() is None:
-                    if stop_event.wait(0.1):
+                while True:
+                    if stop_event.is_set():
                         process.terminate()
                         try:
                             process.wait(timeout=2)
                         except subprocess.TimeoutExpired:
                             process.kill()
+                        process.communicate()
                         raise KiteCLIError("Kite stream stopped by user.")
-                    if time.monotonic() - started > (timeout or self.timeout):
-                        process.kill()
-                        stdout, stderr = process.communicate()
-                        raise KiteCLIError(f"Kite command timed out after {timeout or self.timeout} seconds.")
-                stdout, stderr = process.communicate()
+                    try:
+                        stdout, stderr = process.communicate(timeout=0.1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() - started > (timeout or self.timeout):
+                            process.kill()
+                            process.communicate()
+                            raise KiteCLIError(
+                                f"Kite command timed out after {timeout or self.timeout} seconds."
+                            )
                 result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
         except subprocess.TimeoutExpired as exc:
             raise KiteCLIError(f"Kite command timed out after {exc.timeout} seconds.") from exc
@@ -58,10 +90,7 @@ class KiteCLI:
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip()
             raise KiteCLIError(detail or f"Kite CLI exited with code {result.returncode}")
-        try:
-            payload = json.loads(result.stdout)
-        except json.JSONDecodeError as exc:
-            raise KiteCLIError("Kite CLI returned invalid JSON.") from exc
+        payload = _decode_json_output(result.stdout)
         if isinstance(payload, dict) and payload.get("ok") is False:
             message = payload.get("error", {}).get("message", "Kite CLI reported an error")
             raise KiteCLIError(str(message))

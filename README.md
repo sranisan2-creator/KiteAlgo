@@ -1,22 +1,17 @@
-# KiteAlgo research and paper trading
+﻿# KiteAlgo
 
-KiteAlgo is a local Windows research dashboard that uses the authenticated Kite CLI for
-read-only market data. It persists ticks, candles, and journal events in SQLite; runs
-independent EMA/RSI research strategies; imports historical underlying candles; and offers
-a deterministic backtest and quote-aware paper execution engine. It has no broker order
-placement code.
+KiteAlgo is a local Streamlit research and paper-trading app. Kite CLI is used for read-only market data. The app has no live order-placement path.
 
-## Confirmed instruments and CLI
+## Main strategy
 
-The CLI resolve command returned these index instruments:
+`NIFTY_ETF_DAILY_TREND` is a long-only daily strategy for `NSE:NIFTYBEES`:
 
-| Underlying | Exchange symbol | Instrument token |
-| --- | --- | ---: |
-| NIFTY | `NSE:NIFTY 50` | 256265 |
-| BANKNIFTY | `NSE:NIFTY BANK` | 260105 |
+- Entry after a completed session when NIFTY is above its 200-day average, NIFTYBEES is above its 50-day average, and its 50-day average is above its 200-day average. The simulated entry is on the next weekday session.
+- Exit when the initial 2 x ATR(14) stop is touched, or after a completed daily close below the ETF 50-day average.
+- Risk sizing is capped at 0.5% of allocated capital; exposure is capped at 25%; one ETF position; no averaging down.
+- A stale or invalid daily bar blocks a signal. ETF trading is cash only; options and leverage are not used by this strategy.
 
-The bare `BANKNIFTY` search returned ETF matches, so the app uses the qualified index symbol.
-Historical candles were verified as `{"candles": [[timestamp, open, high, low, close, volume], ...]}`.
+These are rules to research, not evidence that the strategy is profitable. A stop can fill worse after a gap.
 
 ## Install and run
 
@@ -29,10 +24,30 @@ kite doctor
 streamlit run app.py
 ```
 
-The dashboard opens at the local URL printed by Streamlit, usually `http://localhost:8501`.
-Use **Start** in the sidebar for bounded full-mode stream windows and **Stop** to cancel the
-collector. Start with market open; the app rejects stale exchange timestamps for candle
-building and paper fills. Snapshot and historical requests are manually triggered.
+Open the local URL Streamlit prints, normally `http://localhost:8501`. The Kite CLI must already be installed and authenticated in that PowerShell session. Do not paste or commit CLI credentials.
+
+## Basic app procedure
+
+1. Open **Strategy settings** and set the paper capital and caps you want to study. The defaults are INR 100,000 capital, 0.5% risk, and 25% maximum ETF exposure.
+2. Click **Update daily data**. Kite CLI history is requested for up to five years, where available. The app stores NIFTY and NIFTYBEES daily bars in local SQLite under `data/`.
+3. Click **Check strategy signal**. Fewer than 200 common valid sessions, stale history, or invalid OHLC data produces **WAIT**.
+4. To simulate an entry, wait until the next weekday session, click **Refresh NIFTYBEES quote**, inspect the bid/ask and quote age, then use **Paper buy next session** only if the entry signal is still valid. The app sizes whole shares under risk, exposure, and paper-cash limits. Small displayed size can result in a partial paper fill.
+5. Review the initial stop and position. Each session, update daily bars and check the signal. Refresh a fresh quote before paper closing. The app does not send automatic orders or guarantee stop execution.
+6. Run **Run daily backtest** on the loaded data. Check return against the same-exposure ETF buy-and-hold benchmark, maximum drawdown, win rate, expectancy, profit factor, Sharpe-like statistic, costs, and calendar-year slices. Calendar years are not a substitute for a verified bull/bear/sideways regime study.
+7. Review **Paper journal** and keep paper trading for months before considering any separate live-system design.
+
+The optional market feed in the sidebar collects bounded Kite CLI stream windows with retries. Verify its cadence and timestamps during market hours; do not assume a connected status means a complete trading feed.
+
+## Modules and current phase status
+
+- **Foundation / Phase 1:** Read-only Kite CLI wrapper, timeouts, JSON/error handling, verified NIFTY, BANKNIFTY index, and NIFTYBEES symbols, SQLite storage, and unit coverage.
+- **Market data / Phase 2:** Tick normalization, bounded stream-window retry loop, stale-tick rejection for candles, local minute candles, and historical candle import. A continuously connected WebSocket service and market-hours reliability are not proven.
+- **Strategy architecture / Phase 3:** Independent strategy IDs, concurrent research evaluation, separate strategy positions, and per-strategy risk accounting. The visible production-style workflow currently focuses on one ETF strategy.
+- **Options / Phase 4:** A separate defined-risk credit-spread paper engine checks matched legs, expiry, wing direction, quote age and size, max loss, and estimated round-trip costs; spread positions persist in the paper journal. Options strategies are not enabled in the main dashboard, there is no options historical backtest, and the installed Kite CLI history was not verified for expired option contracts. Long option strategy rules and a full options workflow remain incomplete.
+- **Paper / Phase 5:** Bid/ask-aware simulated fills, slippage, configured per-order fees, partial fills, rejects, positions, P&L, and journal persistence. Charges are estimates, not a broker fee calculator.
+- **Risk / Phase 6:** Paper orders check stale data, quantity, cash, daily and strategy loss, open positions, order count, and the global entry pause. Full margin checks and an exchange calendar are not implemented.
+- **Dashboard / Phase 7:** A simplified local dashboard for data, signal, one paper position, backtest, journal, quote, and global entry pause. Options remain read-only in the UI.
+- **Backtesting / Phase 8:** Daily ETF next-session backtest with no-look-ahead design, a same-exposure buy-and-hold comparison, drawdown and performance metrics, configurable costs, tracking-cost assumptions, and calendar-year slices. A verified options backtest and complete market-regime validation are not available.
 
 ## Tests
 
@@ -41,21 +56,10 @@ cd D:\KiteAlgo
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Tests mock the CLI and cover JSON/error handling, data normalization and persistence,
-strategy isolation, risk blocks, paper fills and restart restore, and a look-ahead regression.
+Tests mock Kite CLI calls and cover data normalization, persistence, strategy and risk behavior, paper fills, spread checks, and backtest look-ahead behavior.
 
-## Current limits
+## Before any future live trading
 
-- The stream collector restarts bounded CLI stream windows; live cadence and reconnect
-  behavior still need verification during market hours. This is not yet a validated scalper feed.
-- The example EMA/RSI strategy is research scaffolding and has no evidence of profitability.
-- Backtests use underlying candle closes and configurable basis-point costs. Historical
-  options data has not been verified, so option backtests are not included.
-- Paper fills require fresh bid/ask prices and displayed size. The index feed may not provide
-  an executable book, so the paper broker can reject orders when depth is absent.
-- SELL orders only close an existing paper long. Naked short orders, multi-leg credit spreads,
-  and option margin simulation are not implemented yet.
-- Risk and fee defaults are provisional configuration values, not broker-calculated charges.
-- This version cannot place live orders. Do not add `--confirm` or broker write methods.
-- The application never reads Kite config directly and does not print credentials. Keep tokens,
-  TOTP codes, API keys, and full config files out of source control and chat.
+This repository cannot trade live. Do not add a live path casually. First verify account-specific Zerodha and exchange requirements, legal applicability, broker-supported APIs, static-IP and algo-tagging requirements, order types, rate limits, and current charges. Confirm the exact Kite CLI/API route and obtain qualified compliance guidance. Then, in a separately reviewed design, validate multiple market regimes, data quality, realistic costs, outages, gap behavior, and months of paper results against a benchmark. The current output is research only.
+
+SEBI's FY26 individual equity-derivatives study reported high loss rates in F&O; that statistic is a warning about derivatives and is not a forecast for this ETF strategy. Current requirements can change, so check the official SEBI circular and broker guidance before designing any live API execution.
